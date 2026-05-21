@@ -1,0 +1,125 @@
+# V12: V9 + (510, 4, 6) regular Gallager LDPC outer code on sign(z[:510]).
+#
+# Lineage:
+#   V9 (sign-bit BER 0.0096 @ 30 dB, cos 0.875)
+#     └─ V12 (this config) — adds LDPC parity loss, retains V9's DFT loop
+#                            and SIC-4 equalizer; padding tail z[510:512]
+#                            stays unconstrained so V9 best.pt loads strictly.
+#
+# Training strategy:
+#   * latent_real_dim=512 (UNCHANGED) so V9 best.pt is strict-loadable.
+#   * LDPC covers the first 510 dims; the trailing 2 dims are padding.
+#   * Warm-start from runs/v9_release/artifacts/best.pt (--init-from).
+#   * Anneal parity_beta 1.0 → 8.0 over 40 epochs (mirrors signbit_beta).
+#   * BP correct_signs is OFF at training (slow, breaks autograd via no_grad);
+#     it is ON only at eval (separate eval config / runtime override).
+#   * Lower lr (3e-4) than V9 (5e-4) since we are fine-tuning, not from scratch.
+#
+# Expected outcome:
+#   * cos similarity ≥ V9 (slightly higher, parity_loss is a regulariser)
+#   * sign-info-BER (BP-corrected, eval) << V9 raw sign-BER
+
+seed: 42
+device: auto
+num_workers: 0
+output_dir: ./runs/v12
+
+data:
+  cifar_root: ./data/cifar10
+  agnews_cache: ./data/ag_news_cache
+  train_image_size: 5000
+  val_image_size:   1000
+  test_image_size:  5000
+  train_text_size:  5000
+  val_text_size:    1000
+  test_text_size:   5000
+  feature_cache: ./data/clip_features
+
+clip:
+  model_name: openai/clip-vit-base-patch32
+  feat_dim: 512
+  batch_size: 64
+
+model:
+  feat_dim: 512
+  latent_real_dim: 512              # ★ keep V9's dim so best.pt loads strict
+  n_tokens: 16
+  d_model: 192
+  n_heads: 6
+  n_layers: 6
+  ff_mult: 4
+  dropout: 0.1
+  decoder_per_user: true
+  encoder_per_user: true
+  receiver_refiner: true
+  refiner_hidden: 128
+  refiner_blocks: 2
+  refiner_kernel: 5
+  bipolar_head: false
+  film_snr: true
+  film_hidden: 64
+
+channel:
+  num_users: 2
+  snr_db_min: 5.0
+  snr_db_max: 30.0
+  snr_db_eval: [-10, -7.5, -5, -2.5, 0, 2.5, 5, 7.5, 10, 12.5, 15, 17.5, 20, 22.5, 25, 27.5, 30]
+  fading: rayleigh
+  equalizer: sic
+  sic_iters: 4
+  turbo_iters: 0
+  turbo_beta:  8.0
+  dft_iters: 2
+  dft_use_refiner: true
+  dft_grad: true
+  # ---- V12: LDPC outer code -------------------------------------------------
+  ldpc_enabled: true
+  ldpc_n: 510                       # codeword length (≤ latent_real_dim=512)
+  ldpc_d_v: 4                       # variable-node degree (regular)
+  ldpc_d_c: 6                       # check-node degree (regular)  → rate ≈ 1/3
+  ldpc_seed: 42
+  ldpc_max_iter: 30                 # BP iters when correct_signs=True
+  ldpc_correct_signs: false         # ★ OFF for training (slow + no autograd)
+  ldpc_soft_correct: true           # tanh(LLR/2) sign correction (eval-time)
+
+interleaver:
+  enabled: true
+  mode: per_user_fixed
+  similarity_threshold: 0.7
+  seed: 1234
+
+loss:
+  lambda_semantic: 1.0
+  lambda_separation: 0.2
+  lambda_power: 0.05
+  lambda_papr: 0.001
+  lambda_fairness: 0.05
+  papr_alpha: 8.0
+  cos_share: 1.0
+  lambda_bit_fidelity: 0.15         # keep V9's sign-fidelity term
+  signbit_beta_start: 1.0
+  signbit_beta_end:   12.0
+  # ---- V12: LDPC parity term ----------------------------------------------
+  lambda_parity: 0.30               # weight; tune on smoke run
+  parity_beta_start: 1.0            # tanh sharpness at epoch 0
+  parity_beta_end:   8.0            # tanh sharpness at last epoch (anneal)
+
+train:
+  epochs: 40
+  batch_size: 128
+  lr: 0.0003                        # ★ smaller than V9 (warm-start fine-tune)
+  weight_decay: 0.0001
+  grad_clip: 1.0
+  scheduler: cosine
+  warmup_epochs: 1
+  log_every: 25
+  ckpt_every: 1
+  keep_last_n_ckpt: 3
+
+monitor:
+  early_stop_patience: 10
+  overfit_ratio: 2.0
+  overfit_window: 5
+  underfit_loss_threshold: 0.8
+  underfit_plateau_window: 5
+  underfit_plateau_eps: 0.005

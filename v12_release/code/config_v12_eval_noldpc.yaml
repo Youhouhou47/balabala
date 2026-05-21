@@ -1,0 +1,30 @@
+# V12 evaluation WITHOUT BP sign correction.
+# This isolates the effect of LDPC parity_loss training alone (encoder learns
+# codebook manifold, but receiver does NOT run BP). Direct apples-to-apples
+# comparison with V9's eval_snr_sweep_5k.json.
+
+seed: 42
+device: auto
+output_dir: ./runs/v12
+
+data:
+  cifar_root: ./data/cifar10
+  agnews_cache: ./data/ag_news_cache
+  test_image_size: 5000
+  test_text_size:  5000
+  val_image_size:  1000
+  val_text_size:   1000
+  train_image_size: 5000
+  train_text_size:  5000
+  feature_cache: ./data/clip_features
+
+clip:
+  model_name: openai/clip-vit-base-patch32
+  feat_dim: 512
+
+train:
+  batch_size: 128
+
+channel:
+  snr_db_eval: [-10, -7.5, -5, -2.5, 0, 2.5, 5, 7.5, 10, 12.5, 15, 17.5, 20, 22.5, 25, 27.5, 30]
+  ldpc_correct_signs: false       # ★ BP correction OFF (V12-base)
